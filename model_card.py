@@ -161,6 +161,81 @@ def _dme_section(eval_path="artifacts/dme_eval.json",
     return L
 
 
+def _lesion_section(eval_path="artifacts/lesion_eval.json",
+                    checkpoint="checkpoints/lesion_model.pt") -> list[str]:
+    """Lesion finder: what it finds, what it misses, and marks on healthy eyes."""
+    from lesion_model import LESIONS
+    p = Path(eval_path)
+    if not p.exists():
+        return []
+    m = json.loads(p.read_text())
+    t, nh = m.get("test") or {}, m.get("n_train_healthy") or {}
+
+    def pc(k, n, ci=None):
+        if not n:
+            return "—"
+        c = f"; 95% CI {100 * ci['lo']:.0f}–{100 * ci['hi']:.0f}" if ci and ci.get("lo") is not None else ""
+        return f"{100 * k / n:.0f}% ({k} of {n}{c})"
+
+    L = ["## Lesion finder (experimental)", "",
+         "Outlines possible signs of diabetic retinopathy on the photo when a grader asks "
+         "(`lesion_model.py`). **An aid to looking, never a decision:** it is not an input to "
+         "the referral result, whatever it finds or misses.", "",
+         f"Trained on IDRiD's expert outlines ({m.get('n_train_outlined', '—')} photos, CC BY "
+         f"4.0), plus photos graded *no apparent retinopathy* ({nh.get('idrid', '—')} from "
+         f"IDRiD, {nh.get('deepdrid', '—')} from DeepDRiD, another country's cameras), because "
+         f"every outlined photo has disease. Thresholds were chosen on "
+         f"out-of-fold predictions of the training photos ({(m.get('cross_validation') or {}).get('folds', '—')}"
+         f"-fold): the best balance of found and correct marks that leaves at least 95% of "
+         f"healthy eyes from each source without a mark of that type.", "",
+         f"Held-out test, the publishers' split: {t.get('n_outlined', '—')} outlined photos and "
+         f"{t.get('n_healthy', '—')} healthy ones.", "",
+         "| Sign | Lesions found | Marks that are right | Photos with the sign where it was "
+         "found | Healthy eyes marked | Pixel AP |", "|---|---|---|---|---|---|"]
+    for les in LESIONS:
+        r = (t.get("lesions") or {}).get(les.key)
+        if not r:
+            continue
+        L.append(f"| {les.name} | {pc(r['found'], r['true_lesions'], r.get('sensitivity_ci'))} | "
+                 f"{pc(r['right'], r['marks'], r.get('precision_ci'))} | "
+                 f"{r['photos_with_found']} of {r['photos_with']} | "
+                 f"{r['healthy_marked']} of {t.get('n_healthy')} | {_fmt(r['average_precision'])} |")
+    L += ["", f"Healthy eyes with any mark at all: **{t.get('healthy_with_any_mark')} of "
+              f"{t.get('n_healthy')}**, of which "
+              f"{t.get('healthy_with_any_mark_beyond_specks')} had a mark anywhere other than at a "
+              f"known speck on this camera. The rest is dust: the same dot at the same pixel in "
+              f"different patients, which looks exactly like a microaneurysm. It still counts as "
+              f"a false mark here, because a grader would see it. A mark is right when it touches an expert outline; "
+              f"intervals resample photos. *Pixel AP* is the IDRiD challenge's measure, here at "
+              f"{(m.get('input') or {}).get('image_size')} px rather than full size.", ""]
+    oc = m.get("other_camera") or {}
+    if oc:
+        h, r = oc["healthy"], oc["referable"]
+        L += [f"On another country's cameras (DeepDRiD, patients it never saw, one gradable "
+              f"photo each; no outlines exist there, so only this much can be checked): marks appeared on "
+              f"**{h['any_mark']} of {h['n']}** eyes graded healthy and **{r['any_mark']} of "
+              f"{r['n']}** graded referable.", ""]
+    L += ["These are the second version's numbers. The first was trained without healthy "
+          "DeepDRiD eyes and marked 63 of 80 of them (lens glare as cotton-wool spots, the "
+          "macula as a haemorrhage), so it was not used. Those patients became training "
+          "patients and the DeepDRiD figures above come from others; the IDRiD test photos, "
+          "however, have now been looked at twice.", ""]
+    L += ["The cut-offs are strict so that healthy eyes stay clean. The cost is that most "
+          "individual lesions go unmarked: read a mark as *this kind of sign is here*, never "
+          "the marks as a count.", ""]
+    L += ["Limits: very few training photos, from one clinic and one camera; lesion outlines are "
+          "one expert group's opinion; small signs are often missed, so an unmarked photo is not "
+          "a healthy eye. It does not look for new vessels, the sign that defines proliferative "
+          "disease.", ""]
+    ck = Path(checkpoint)
+    if ck.exists() and m.get("checkpoint_sha256"):
+        from predictor import file_sha256
+        if file_sha256(ck) != m["checkpoint_sha256"]:
+            L += ["> **Stale:** these figures were measured for a different lesion checkpoint "
+                  "than the one now in `checkpoints/`.", ""]
+    return L
+
+
 def _recapture_lines(m: dict, served: dict | None = None,
                      explainer: bool = False) -> list[str]:
     """
@@ -657,6 +732,7 @@ def build(eval_path="artifacts/evaluation.json", out_path="MODEL_CARD.md") -> st
     # ---- quality gate validation ------------------------------------------
     L += _quality_section()
     L += _dme_section()
+    L += _lesion_section()
 
  
     # ---- abstention --------------------------------------------------------

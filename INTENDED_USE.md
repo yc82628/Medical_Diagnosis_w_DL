@@ -52,6 +52,10 @@ assistive; there is no autonomous mode.
   the usual screening proxy). It is shown to graders as advice only and never
   changes a referral decision until it passes an external evaluation; see
   `MODEL_CARD.md`.
+- **Finding, counting or measuring lesions.** The *experimental* lesion finder
+  ("Mark signs") outlines possible signs on request, to help a grader look. It
+  misses signs, so an unmarked photo is not a healthy eye, and its counts are not
+  a measurement. It never contributes to the referral decision.
 - Any imaging modality other than colour fundus photography
 - Paediatric patients
 - Images from camera types not represented in the validation data
@@ -120,3 +124,4 @@ work were ever taken down that path.
 | 2026-10-18 | Visit-level output added: both eyes combined (refer if either is referable; `INCOMPLETE` if only one eye screened; grader verdicts override the model). Per-image outputs unchanged. | Screening refers patients, not images. Leaving the combination to the reader is an unmanaged step. |
 | 2026-10-18 | Models must pass `AcceptanceConfig` before they are served. | Section 4's metric is now enforced at load time, not only reported. |
 | 2026-10-22 | Experimental maculopathy check added (IDRiD-trained, cross-validated). Advice to graders only; may affect the referral decision only after passing an external, different-site evaluation. | Many programmes refer on maculopathy, and the ophthalmologist needs the reason for a referral. One site's data cannot validate it. |
+| 2026-12-22 | Experimental lesion finder added ("Mark signs", IDRiD-trained). Runs only when a grader asks; not an input to any decision, by design rather than by status. | Graders asked what a result was based on. The DR model gives one answer per photo and cannot say; pointing at possible signs is an aid to looking, not evidence for the result. |

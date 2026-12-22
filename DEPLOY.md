@@ -57,7 +57,9 @@ using `requirements-gpu.txt` for the GPU build, then:
 cause (out of focus, off-centre, eyelash or reflection). They are not on GitHub, so
 copy them from where the model was trained. Without the first three, the service
 runs in a clearly labelled DEMO mode; without the explainer, a rejected photo just
-says "recapture or examine".
+says "recapture or examine". Two more are optional: `checkpoints\dme_model.pt`
+(maculopathy check) and `checkpoints\lesion_model.pt` (the "Mark signs" button).
+Both are experimental, and without them the page simply does not offer them.
 
 **3. Run the first-run setup** in the project folder:
 

@@ -218,6 +218,7 @@ table.wl .done{color:var(--routine);font-weight:600}
 #zoom img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain}
 #zoom .bar{position:absolute;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;
   padding:10px 16px;background:rgba(0,0,0,.6);color:#fff;font:600 calc(16px*var(--fs)) var(--sans);z-index:1}
+#zoom .bar .r{display:flex;gap:8px}
 #zoom .bar button{background:#fff;color:#111;border:0;border-radius:8px;padding:8px 16px;font-weight:700;min-height:40px}
 .thumbs{display:inline-flex;gap:6px;flex-wrap:wrap}
 .thumbs button{background:var(--raise);border:1px solid var(--line);border-radius:7px;padding:3px 10px;font-size:calc(14px*var(--fs));font-weight:700;display:inline-flex;gap:5px;align-items:center;min-height:32px}
@@ -269,6 +270,20 @@ table.kv td:first-child{color:var(--faint);width:46%}
 table.kv td:last-child{font-family:var(--mono);text-align:right;word-break:break-all}
 .camnote{font-size:calc(14px*var(--fs));color:var(--muted);margin:0}
 .camnote.alert{color:var(--refer);font-weight:600}
+/* lesion finder: marks on the photo, and their legend. Each sign has its own
+   symbol as well as its own colour, the same ones drawn on the photo. */
+.eye .top .right{margin-left:auto;display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}
+.eye .top .right .thumbs{margin-left:0}
+.markbtn[aria-pressed="true"]{border-color:var(--accent);color:var(--accent)}
+.legend{margin:0;font-size:calc(14px*var(--fs));color:var(--muted)}
+.legend ul{list-style:none;margin:0 0 3px;padding:0;display:flex;flex-wrap:wrap;gap:1px 10px;color:var(--text)}
+.legend li{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
+.legend i{width:18px;height:18px;border-radius:4px;background:#5A2412;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.legend i::before{content:"";width:9px;height:9px;border:2px solid}
+.legend .MA i::before{border-color:#FFFFFF;border-radius:50%}
+.legend .HE i::before{border-color:#00C8FF;border-radius:60% 30% 60% 40%}
+.legend .EX i::before{border-color:#78FF3C;border-radius:30% 60% 30% 60%}
+.legend .SE i::before{border-color:#FF50FF}
 
 /* decision axis (inside technical details) */
 .axiswrap{position:relative;height:30px;margin:22px 0 4px}
@@ -359,7 +374,7 @@ table.grid th:first-child,table.grid td:first-child{text-align:left}
     --review:#1D4ED8;--reviewbg:#EFF4FF;--reviewline:#9DB6F2;--incomplete:#4B5563;--incompletebg:#F2F4F7;--incompleteline:#C3C9D2}
   @page{margin:14mm}
   body{display:block;background:#fff;font-size:12pt}
-  #nav,#strip,.decide,.actions,details:not(.about),.aboutbody,.explain,.zoomhint,.thumbs,#idleWarn,.history,.vhead .btn{display:none!important}
+  #nav,#strip,.decide,.actions,details:not(.about),.aboutbody,.explain,.markbtn,.legend,.imgbox .marks,.zoomhint,.thumbs,#idleWarn,.history,.vhead .btn{display:none!important}
   main{display:block}
   #stage,.scroller{overflow:visible}
   .vlayout{height:auto}
@@ -462,7 +477,7 @@ try {
 </div>
 
 <div id="zoom" role="dialog" aria-modal="true" aria-label="Enlarged photograph">
-  <div class="bar"><span id="zoomTitle"></span><button id="zoomClose">Close (Esc)</button></div>
+  <div class="bar"><span id="zoomTitle"></span><span class="r"><button id="zoomMarks" hidden></button><button id="zoomClose">Close (Esc)</button></span></div>
   <img id="zoomImg" alt="">
 </div>
 
@@ -521,6 +536,7 @@ let PICK = {};          // eye -> chosen verdict for the open visit
 let EXTRA = {};         // eye -> {grade, dme, findings[]}: optional labels for the learning loop
 let SHOWN = {};         // eye -> case_id currently shown
 const CAM = {};         // case_id -> {url, border, warn} | {error}
+const MARKS = {};       // case_id -> {on, busy, lesions:[{key,name,looks_like,count}], url} | {error}
 const OPEN_TECH = new Set();   // case_ids whose Technical details are open
 const OPEN_ABOUT = new Set();  // case_ids whose "What this means" is open
 let STASH = null;       // unsaved decisions kept across a forced sign-in
@@ -960,7 +976,8 @@ function about(c, camBtn){
       ${notice ? `<p><b>Patient may notice:</b> ${notice}</p>` : ''}
       <p><b>Usual next step:</b> ${next}</p>${mac}
       ${camBtn ? `<p>${camBtn}</p>` : ''}
-      <p class="fine">The model gives one overall result per photo; it does not mark individual lesions.
+      <p class="fine">The model gives one overall result per photo; it does not mark individual lesions.${SYS.lesions
+        ? ' “Mark signs” is a separate, experimental model that never changes the result.' : ''}
         Descriptions follow the International Clinical DR scale (Wilkinson et al., 2003). A reminder, not a substitute for clinical judgement.</p></div>
   </details>`;
 }
@@ -1017,6 +1034,18 @@ function moreDetails(side){
   </details>`;
 }
 
+// What the marks are. "Experimental marks, not a count": the cut-offs are
+// strict so that healthy eyes stay clean, and most individual lesions go
+// unmarked (MODEL_CARD.md). An unmarked photo is not a healthy eye.
+function legend(mk){
+  if (mk?.error) return `<p class="camnote alert">${esc(mk.error)}</p>`;
+  if (!mk?.on) return '';
+  const hit = mk.lesions.filter(x => x.count);
+  return `<div class="legend" role="status" title="Experimental: an aid to looking. It never changes the result.">${hit.length ? `<ul>${hit.map(x =>
+      `<li class="${esc(x.key)}" title="${esc(x.looks_like)}"><i aria-hidden="true"></i>${esc(x.name)} <b>${x.count}</b></li>`).join('')}</ul>Experimental marks, not a count. Many are missed.`
+      : '<b>Nothing marked.</b> Experimental: many signs are missed, so this does not mean a healthy eye.'}</div>`;
+}
+
 function eyeCard(side, label){
   const v = DETAIL.visit;
   const cases = v.cases.filter(c => c.eye === side);
@@ -1038,6 +1067,10 @@ function eyeCard(side, label){
   const camBtn = !SYS.gradcam_available || !clinical() ? '' : !c.gradable ? '' :
     `<button class="btn small" data-cam="${esc(c.case_id)}"
        aria-pressed="${!!CAM[c.case_id]?.on}">${CAM[c.case_id]?.on ? 'Hide' : 'Show'} attention map on the photo</button>`;
+  const mk = MARKS[c.case_id];
+  const markBtn = !SYS.lesions || !clinical() || !c.gradable ? '' :
+    `<button class="btn small markbtn" data-marks="${esc(c.case_id)}" aria-pressed="${!!mk?.on}" ${mk?.busy ? 'disabled' : ''}
+       title="Outline possible signs of diabetic retinopathy on the photo (experimental)">${mk?.busy ? 'Marking…' : mk?.on ? 'Hide marks' : 'Mark signs'}</button>`;
   const cam = CAM[c.case_id];
   const camNote = cam?.error ? `<p class="camnote alert">${esc(cam.error)}</p>` :
     cam?.warn ? `<p class="camnote alert">Attention sits on the image border — possible shortcut. Review carefully.</p>` :
@@ -1055,12 +1088,14 @@ function eyeCard(side, label){
   </div>`;
   return `<div class="eye">
     <div class="top"><h4>${label}</h4>${e ? `<span class="tag ${e.outcome}">${SHORT[e.outcome]}</span>` : ''}
-      ${thumbs}</div>
+      ${thumbs || markBtn ? `<span class="right">${thumbs}${markBtn}</span>` : ''}</div>
     <div class="imgwrap"><button class="imgbox" data-zoom="${esc(c.case_id)}" title="Click to enlarge"
         aria-label="${label} fundus photograph. Click to enlarge.">
       <img src="/api/cases/${encodeURIComponent(c.case_id)}/image" alt="">
       <img class="cam ${cam?.on ? 'on' : ''}" ${cam?.url ? `src="${cam.url}"` : ''} alt="">
+      <img class="cam marks ${mk?.on ? 'on' : ''}" ${mk?.url ? `src="${mk.url}"` : ''} alt="">
       <span class="zoomhint" aria-hidden="true">Click to enlarge</span></button></div>
+    ${legend(mk)}
     ${about(c, camBtn)}
     ${camNote}
     ${decide}
@@ -1136,6 +1171,7 @@ function wireVisit(){
     const note = $('#note')?.value; renderVisit(); if (note) $('#note').value = note;
   });
   st.querySelectorAll('[data-cam]').forEach(b => b.onclick = () => toggleCam(b.dataset.cam));
+  st.querySelectorAll('[data-marks]').forEach(b => b.onclick = () => toggleMarks(b.dataset.marks));
   st.querySelectorAll('[data-zoom]').forEach(b => b.onclick = () => openZoom(b.dataset.zoom));
   const ex = side => (EXTRA[side] = EXTRA[side] || {findings: []});
   st.querySelectorAll('details.more').forEach(d => d.ontoggle = () => { ex(d.dataset.side).open = d.open; });
@@ -1163,11 +1199,18 @@ function wireVisit(){
   if ($('#saveBtn')) $('#saveBtn').onclick = save;
 }
 
+// Show what the doctor is looking at: the marks or the attention map if on.
+function zoomShow(id){
+  const c = DETAIL.cases[id], cam = CAM[id], mk = MARKS[id];
+  $('#zoomImg').src = mk?.on && mk.url ? mk.url : cam?.on && cam.url ? cam.url : `/api/cases/${encodeURIComponent(id)}/image`;
+  $('#zoomTitle').textContent = `${DETAIL.visit.patient_id || ''} · ${c.eye || ''} eye${mk?.on ? ' · marked signs (experimental)' : cam?.on ? ' · attention map' : ''}`;
+  // Flipping the marks off and on is how a mark is checked against the photo.
+  $('#zoomMarks').hidden = !mk?.url;
+  $('#zoomMarks').textContent = mk?.on ? 'Hide marks' : 'Show marks';
+  $('#zoomMarks').onclick = async e => { e.stopPropagation(); await toggleMarks(id); zoomShow(id); };
+}
 function openZoom(id){
-  const c = DETAIL.cases[id], cam = CAM[id];
-  // Show what the doctor is looking at: the attention map if it is on.
-  $('#zoomImg').src = cam?.on && cam.url ? cam.url : `/api/cases/${encodeURIComponent(id)}/image`;
-  $('#zoomTitle').textContent = `${DETAIL.visit.patient_id || ''} · ${c.eye || ''} eye${cam?.on ? ' · attention map' : ''}`;
+  zoomShow(id);
   ZOOM_FROM = document.activeElement;
   $('#zoom').classList.add('on');
   $('#zoomClose').focus();
@@ -1183,6 +1226,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#zoom')
 
 async function toggleCam(id){
   const cur = CAM[id];
+  if (MARKS[id]) MARKS[id].on = false;          // one layer on the photo at a time
   if (cur?.url){ cur.on = !cur.on; renderVisit(); return; }
   if (cur?.error) return;
   const btn = $(`[data-cam="${CSS.escape(id)}"]`);
@@ -1198,6 +1242,29 @@ async function toggleCam(id){
     }
   } catch { CAM[id] = {error: 'Could not reach the server.'}; }
   renderVisit();
+}
+
+// Re-draw the visit without losing a note being typed.
+function redraw(){
+  const note = $('#note')?.value; renderVisit(); if (note) $('#note').value = note;
+}
+
+async function toggleMarks(id){
+  const cur = MARKS[id], visit = CURRENT;
+  if (cur?.busy) return;
+  if (cur?.url){
+    cur.on = !cur.on;
+    if (cur.on && CAM[id]) CAM[id].on = false;   // one layer on the photo at a time
+    redraw(); return;
+  }
+  MARKS[id] = {busy: true}; redraw();
+  try {
+    const path = `/api/cases/${encodeURIComponent(id)}/lesions`, r = await api(path);
+    if (CAM[id]) CAM[id].on = false;
+    MARKS[id] = {on: true, lesions: r.lesions, url: `${path}/image?m=${encodeURIComponent(r.model)}`};
+  } catch(e){ MARKS[id] = {error: e.detail || 'Could not mark this photo.'}; }
+  // The grader may have moved on while the model ran.
+  if (VIEW === 'visit' && CURRENT === visit && ME) redraw();
 }
 
 function verdictBody(side, verdict, note){

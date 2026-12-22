@@ -173,3 +173,25 @@ def test_card_describes_a_second_model_that_only_explains(tmp_path):
     gc.write_bytes(b"retrained gate")
     assert "Stale" in "\n".join(model_card._explainer_lines(str(xe), str(xc), str(gc)))
     assert model_card._explainer_lines(str(tmp_path / "none.json"), str(xc), str(gc)) == []
+
+
+def test_lesion_section_reports_false_marks_and_goes_stale(tmp_path):
+    ck, ev = tmp_path / "l.pt", tmp_path / "l.json"
+    ck.write_bytes(b"weights")
+    from predictor import file_sha256
+    row = {"found": 44, "true_lesions": 100, "right": 30, "marks": 40, "photos_with": 27,
+           "photos_with_found": 25, "healthy_marked": 6, "average_precision": 0.45,
+           "sensitivity_ci": {"lo": 0.3, "hi": 0.5}, "precision_ci": {"lo": None, "hi": None}}
+    m = {"checkpoint_sha256": file_sha256(ck), "input": {"image_size": 1536},
+         "n_train_outlined": 54, "n_train_healthy": {"idrid": 134, "deepdrid": 102},
+         "cross_validation": {"folds": 4},
+         "test": {"n_outlined": 27, "n_healthy": 34, "healthy_with_any_mark": 28,
+                  "healthy_with_any_mark_beyond_specks": 5, "lesions": {"MA": row}},
+         "other_camera": {"healthy": {"n": 59, "any_mark": 9}, "referable": {"n": 64, "any_mark": 60}}}
+    ev.write_text(json.dumps(m))
+    text = "\n".join(model_card._lesion_section(str(ev), str(ck)))
+    assert "never a decision" in text and "**28 of 34**" in text and "**9 of 59**" in text
+    assert "44% (44 of 100; 95% CI 30–50)" in text and "Stale" not in text
+    ck.write_bytes(b"other weights")
+    assert "Stale" in "\n".join(model_card._lesion_section(str(ev), str(ck)))
+    assert model_card._lesion_section(str(tmp_path / "none.json"), str(ck)) == []

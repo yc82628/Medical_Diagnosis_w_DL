@@ -1,6 +1,6 @@
 # Model Card — Diabetic Retinopathy Referral Triage
 
-*Generated 2026-11-06 from `artifacts/evaluation.json`. Every number below is measured, not asserted.*
+*Generated 2026-12-22 from `artifacts/evaluation.json`. Every number below is measured, not asserted.*
 
 > **RESEARCH SOFTWARE — NOT A MEDICAL DEVICE.** No regulatory clearance has been sought or obtained. Not for clinical use.
 
@@ -170,6 +170,31 @@ Trained on IDRiD (514 gradable images, CC BY 4.0), starting from the DR model's 
 In IDRiD every eye with referable maculopathy also has DR grade 2 or worse, so the DR model already refers them: here the maculopathy result adds the *reason* (central vision at risk, often more urgent) rather than extra referrals. Eyes with maculopathy but mild DR are exactly where it would add referrals, and this data has none, so that case is untested.
 
 No patient identifiers in IDRiD: if a patient contributed both eyes, they may sit in different folds, making the cross-validated figures slightly optimistic.
+
+## Lesion finder (experimental)
+
+Outlines possible signs of diabetic retinopathy on the photo when a grader asks (`lesion_model.py`). **An aid to looking, never a decision:** it is not an input to the referral result, whatever it finds or misses.
+
+Trained on IDRiD's expert outlines (54 photos, CC BY 4.0), plus photos graded *no apparent retinopathy* (134 from IDRiD, 102 from DeepDRiD, another country's cameras), because every outlined photo has disease. Thresholds were chosen on out-of-fold predictions of the training photos (4-fold): the best balance of found and correct marks that leaves at least 95% of healthy eyes from each source without a mark of that type.
+
+Held-out test, the publishers' split: 27 outlined photos and 34 healthy ones.
+
+| Sign | Lesions found | Marks that are right | Photos with the sign where it was found | Healthy eyes marked | Pixel AP |
+|---|---|---|---|---|---|
+| Microaneurysms | 19% (192 of 998; 95% CI 17–22) | 81% (195 of 240; 95% CI 74–88) | 25 of 27 | 13 of 34 | 0.449 |
+| Haemorrhages | 33% (162 of 496; 95% CI 25–39) | 94% (228 of 243; 95% CI 88–98) | 25 of 27 | 4 of 34 | 0.709 |
+| Hard exudates | 14% (298 of 2129; 95% CI 10–18) | 100% (915 of 915; 95% CI 100–100) | 25 of 27 | 1 of 34 | 0.875 |
+| Cotton-wool spots | 43% (16 of 37; 95% CI 20–64) | 59% (17 of 29; 95% CI 28–80) | 7 of 14 | 0 of 34 | 0.655 |
+
+Healthy eyes with any mark at all: **15 of 34**, of which 4 had a mark anywhere other than at a known speck on this camera. The rest is dust: the same dot at the same pixel in different patients, which looks exactly like a microaneurysm. It still counts as a false mark here, because a grader would see it. A mark is right when it touches an expert outline; intervals resample photos. *Pixel AP* is the IDRiD challenge's measure, here at 1536 px rather than full size.
+
+On another country's cameras (DeepDRiD, patients it never saw, one gradable photo each; no outlines exist there, so only this much can be checked): marks appeared on **3 of 59** eyes graded healthy and **50 of 64** graded referable.
+
+These are the second version's numbers. The first was trained without healthy DeepDRiD eyes and marked 63 of 80 of them (lens glare as cotton-wool spots, the macula as a haemorrhage), so it was not used. Those patients became training patients and the DeepDRiD figures above come from others; the IDRiD test photos, however, have now been looked at twice.
+
+The cut-offs are strict so that healthy eyes stay clean. The cost is that most individual lesions go unmarked: read a mark as *this kind of sign is here*, never the marks as a count.
+
+Limits: very few training photos, from one clinic and one camera; lesion outlines are one expert group's opinion; small signs are often missed, so an unmarked photo is not a healthy eye. It does not look for new vessels, the sign that defines proliferative disease.
 
 ## Abstention and coverage
 

@@ -28,7 +28,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
-KINDS = ("raw", "preview", "gradcam")
+KINDS = ("raw", "preview", "gradcam", "lesions")
 DEFAULT_ROOT = Path("artifacts/images")
 DEFAULT_KEY_FILE = Path("secrets/data.key")
 

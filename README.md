@@ -176,6 +176,8 @@ mild-augmentation control with the same seed, and 768 px input.
 | `pick_test_images.py` | Curated known-ground-truth batch for testing |
 | `check_setup.py` | **Run this when anything breaks.** Diagnoses env + config, prints fixes |
 | `quality_model.py` | Learned image-quality gate (efficientnet_b0) on DeepDRiD's human ratings; sub-score heads name the likely cause of a rejection (out of focus, off-centre, artefact) so the photographer knows what to fix |
+| `dme_model.py` | Experimental maculopathy check (IDRiD); advice until externally validated |
+| `lesion_model.py` | Experimental lesion finder: outlines microaneurysms, haemorrhages, hard exudates and cotton-wool spots when a grader asks; never an input to a decision |
 | `validate_quality_gate.py` | Measures the quality/anatomy gate against human gradability labels (EyeQ) |
 | `served_eval.py` | Runs the **served** pipeline (gates, TTA, site calibration, abstention band) on the held-out external half; reports coverage, sensitivity and specificity, and picks one representative case per outcome |
 | `make_demo_data.py` | Synthetic fundus dataset for a known-good end-to-end run |
@@ -318,6 +320,18 @@ explanation** — it marks where, never why. Two safeguards:
 Degenerate maps (e.g. an untrained backbone) raise an error rather than
 rendering a flat overlay that looks like "nothing suspicious."
 
+`lesion_model.py` ("Mark signs" in the review UI) is a **separate** model that
+outlines possible signs of disease. It does not explain the DR result either: it
+points at things for the grader to check. It runs only on request, each use is in
+the audit log, and no decision code imports it (a test enforces that). Train it
+with IDRiD's "A. Segmentation.zip" (same Zenodo record) extracted into `idrid/`; healthy
+eyes from both IDRiD and DeepDRiD teach it what not to mark:
+
+```bash
+python lesion_model.py             # about 40 minutes on a laptop GPU
+python model_card.py               # reports what it finds, misses and wrongly marks
+```
+
 ## Testing on real data before you trust it
 
 `pick_test_images.py` assembles a batch spanning the severity range plus
@@ -371,8 +385,8 @@ Still needed, none of which code alone can supply:
   classical gate is at chance (sharpness AUROC 0.51), so its blur threshold
   was lowered from 40 to 12 to remove gross failures only. Train a quality
   classifier on those 2,000 labels to replace it.
-- **Maculopathy.** Many programmes refer for exudates near the fovea; this
-  model does not assess it (see `INTENDED_USE.md`).
+- **External validation of the maculopathy check and the lesion finder.** Both
+  are trained on one clinic's photos and stay experimental until tested on another's.
 - **Learned OOD detector** to replace the heuristic anatomy gate (needs a
   trained model first).
 - **PostgreSQL** for multi-instance deployments.

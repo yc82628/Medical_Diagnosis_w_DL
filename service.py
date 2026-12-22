@@ -22,6 +22,8 @@ Endpoints                                          roles
     GET  /api/cases/{id}         case + trail      any (logged)
     GET  /api/cases/{id}/image   preview           any
     GET  /api/cases/{id}/gradcam attention map     grader, admin
+    GET  /api/cases/{id}/lesions mark the signs    grader, admin (logged; experimental)
+    GET  /api/cases/{id}/lesions/image  marked photo  grader, admin
     POST /api/cases/{id}/verdict record verdict    grader, admin
     GET  /api/visits             visit worklist    any
     GET  /api/encounters/{id}    visit decision    any
@@ -53,6 +55,7 @@ from dicom_io import DicomError, is_dicom, read_dicom
 from predictor import build_predictor
 from quality_model import default_quality_gate, default_quality_note
 from dme_model import default_dme, default_dme_note
+from lesion_model import default_lesions, default_lesions_note
 from storage import ImageStore
 
 APP_DIR = Path(__file__).parent
@@ -176,7 +179,8 @@ def create_app(db_path=audit.DB_PATH, image_root="artifacts/images",
                data_key: bytes | None = None, predictor=None,
                load_note: str | None = None, cookie_secure: bool | None = None,
                sso_header: str | None = None,
-               allowed_networks: str | None = None, dme="default") -> FastAPI:
+               allowed_networks: str | None = None, dme="default",
+               lesions="default") -> FastAPI:
     """
     Build the app. Tests pass temporary paths, a key and a stub predictor;
     production uses the defaults plus environment (DR_DATA_KEY, DR_SSO_HEADER,
@@ -194,6 +198,11 @@ def create_app(db_path=audit.DB_PATH, image_root="artifacts/images",
         dme = default_dme() if production else None
         if production:
             load_note = f"{load_note} {default_dme_note()}"
+    # Lesion finder: same rule.
+    if lesions == "default":
+        lesions = default_lesions() if production else None
+        if production:
+            load_note = f"{load_note} {default_lesions_note()}"
     load_note = load_note or ""
     con = audit.connect(db_path)
     auth.init_schema(con)
@@ -337,6 +346,8 @@ def create_app(db_path=audit.DB_PATH, image_root="artifacts/images",
             "dme": None if dme is None else {"status": dme.status, "model": dme.version,
                                              "threshold": dme.threshold,
                                              "why_experimental": dme.status_reasons},
+            "lesions": None if lesions is None or predictor.is_demo else {
+                "status": lesions.status, "model": lesions.version},
             "note": load_note,
             "model_version": predictor.model_version,
             "preprocess_fingerprint": predictor.pc.fingerprint(),
@@ -513,6 +524,45 @@ def create_app(db_path=audit.DB_PATH, image_root="artifacts/images",
             headers["X-Border-Mass"] = f"{border_mass:.3f}"
             headers["X-Border-Warning"] = "1" if border_mass > BORDER_MASS_WARN else "0"
         return Response(data, media_type="image/jpeg", headers=headers)
+
+    @app.get("/api/cases/{case_id}/lesions")
+    def case_lesions(case_id: str, user: dict = Depends(require(*CLINICAL))):
+        """
+        Mark the signs of diabetic retinopathy on the photo. Runs only when a
+        grader asks, and is an aid to looking: nothing here reaches the
+        referral decision. Kept with the case until the model changes.
+        """
+        detail = audit.case_detail(con, case_id)
+        if detail is None:
+            raise HTTPException(404, f"No case {case_id}")
+        if lesions is None or predictor.is_demo:
+            raise HTTPException(409, "No lesion finder is installed.")
+        if not detail["gradable"]:
+            raise HTTPException(409, "This photo failed the quality gate, so marks on it "
+                                     "could not be trusted. Recapture or examine.")
+        prior = audit.last_event_detail(con, "lesions", case_id) or {}
+        if prior.get("model") == lesions.version and store.exists(case_id, "lesions"):
+            return prior
+        raw = store.get(case_id, "raw")
+        if raw is None:
+            raise HTTPException(404, "Original image for this case is no longer stored.")
+        img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        with predictor.lock:                # one model on the GPU at a time
+            res = lesions.assess(img)
+        ok, jpg = cv2.imencode(".jpg", res["overlay"], [cv2.IMWRITE_JPEG_QUALITY, 90])
+        if not ok:
+            raise HTTPException(500, "Could not draw the marks.")
+        store.put(case_id, "lesions", jpg.tobytes())
+        out = {k: res[k] for k in ("lesions", "status", "model")}
+        audit.log_event(con, user["username"], "lesions", case_id, out)
+        return out
+
+    @app.get("/api/cases/{case_id}/lesions/image")
+    def case_lesions_image(case_id: str, user: dict = Depends(require(*CLINICAL))):
+        data = store.get(case_id, "lesions") if case_id.isalnum() else None
+        if data is None:
+            raise HTTPException(404, "The signs have not been marked on this photo.")
+        return Response(data, media_type="image/jpeg")
 
     @app.post("/api/cases/{case_id}/verdict")
     def verdict(case_id: str, body: VerdictIn, user: dict = Depends(require(*CLINICAL))):
