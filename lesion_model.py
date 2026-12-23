@@ -14,6 +14,7 @@ the referral result: it is not an input to encounters.combine.
     python lesion_model.py --pilot     # one fold, to compare colour pipelines
     python lesion_model.py             # cross-validate, train the final model, test once
     python lesion_model.py --evaluate  # re-measure the saved model
+    python lesion_model.py --dust      # what the camera-dust check (camera_dust.py) changes
 
 Data: IDRiD "A. Segmentation" (CC BY 4.0, Porwal et al., 2018): 81 photos with
 expert outlines, in the publishers' own split of 54 train / 27 test. EVERY one
@@ -52,6 +53,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from camera_dust import MAX_PHOTOS, contrast_map, find_spots
 from preprocessing import _fov_mask, apply_circular_mask, ben_graham
 
 LESION_CHECKPOINT = Path("checkpoints/lesion_model.pt")
@@ -85,6 +87,9 @@ LESIONS = (
            60, (255, 80, 255), "box"),
 )
 N = len(LESIONS)
+# Dust on the camera is dark, so only the dark signs can be confused with it.
+DARK_SIGNS = ("MA", "HE")
+DUST_COLOUR = (190, 190, 190)       # grey; drawn as a broken ring
 
 
 # ---------------------------------------------------------------------------
@@ -244,11 +249,34 @@ def average_precision(hist: np.ndarray) -> float:
 # Drawing
 # ---------------------------------------------------------------------------
 
-def draw(img_bgr: np.ndarray, frame: Frame, size: int, marks: dict, max_side=1400) -> np.ndarray:
+def split_dust(marks: dict, spots, frame: Frame, size: int) -> tuple[dict, list]:
+    """
+    (marks without those explained by camera dust, [(x, y, extent)] of the dust).
+    `spots`: camera_dust.Spots, or None. A speck marked as two signs counts once.
+    """
+    out, dust, scale = dict(marks), {}, frame.side / size
+    for key in DARK_SIGNS if spots is not None else ():
+        lab, keep, stats, cent = marks[key]
+        left = []
+        for i in keep:
+            x, y = cent[i] * scale + [frame.x0, frame.y0]
+            extent = float(max(stats[i, 2:4]) * scale)
+            speck = spots.speck_at(x, y, extent)
+            if speck:
+                dust.setdefault(speck, (float(x), float(y), extent))
+            else:
+                left.append(i)
+        out[key] = (lab, left, stats, cent)
+    return out, list(dust.values())
+
+
+def draw(img_bgr: np.ndarray, frame: Frame, size: int, marks: dict, max_side=1400,
+         dust=()) -> np.ndarray:
     """
     The photo with every mark outlined, in the photo's own proportions, so the
     web page can switch between the two without anything moving. Outlines are
-    drawn AROUND lesions, never over them. `marks`: key -> components().
+    drawn AROUND lesions, never over them. `marks`: key -> components();
+    `dust`: from split_dust(), shown as broken grey rings, never hidden.
     """
     h, w = img_bgr.shape[:2]
     s = min(1.0, max_side / max(h, w))
@@ -284,6 +312,11 @@ def draw(img_bgr: np.ndarray, frame: Frame, size: int, marks: dict, max_side=140
                     + np.array([frame.x0, frame.y0]) * s
                 cv2.polylines(out, [np.round(p).astype(np.int32)], True, les.colour, thick,
                               cv2.LINE_AA)
+    for x, y, extent in dust:
+        r = max(6 * thick, int(extent * s / 2) + 4 * thick)
+        for a in range(0, 360, 60):
+            cv2.ellipse(out, (int(x * s), int(y * s)), (r, r), 0, a, a + 35, DUST_COLOUR, thick,
+                        cv2.LINE_AA)
     return out
 
 
@@ -331,16 +364,20 @@ class LesionFinder:
         with self.lock:
             return predict_map(self.net, x, self.cfg, self.device)
 
-    def assess(self, img_bgr: np.ndarray) -> dict:
-        """{"lesions": [{key, name, looks_like, count}], "overlay": BGR, ...}"""
+    def assess(self, img_bgr: np.ndarray, spots=None) -> dict:
+        """
+        {"lesions": [{key, name, looks_like, count}], "dust": [(x, y, extent)], "overlay": BGR, ...}
+        `spots`: dust known on this camera (camera_dust.find_spots), if any.
+        """
         frame = find_frame(img_bgr)
         prob = self.probabilities(img_bgr, frame)
         marks = {les.key: components(prob[i], self.thresholds[les.key], les.min_area)
                  for i, les in enumerate(LESIONS)}
+        marks, dust = split_dust(marks, spots, frame, self.cfg.image_size)
         return {"lesions": [{"key": les.key, "name": les.name, "looks_like": les.looks_like,
                              "count": len(marks[les.key][1])} for les in LESIONS],
-                "status": self.status, "model": self.version,
-                "overlay": draw(img_bgr, frame, self.cfg.image_size, marks)}
+                "dust": dust, "status": self.status, "model": self.version,
+                "overlay": draw(img_bgr, frame, self.cfg.image_size, marks, dust=dust)}
 
 
 _default = {"loaded": False, "finder": None, "note": ""}
@@ -783,6 +820,92 @@ def other_camera_check(finder: LesionFinder) -> dict:
     return out
 
 
+def dust_check(finder: LesionFinder) -> dict:
+    """
+    The finder with and without camera_dust.py, on the held-out photos. Each
+    photo is compared with the 20 nearest others in its set, as in a clinic.
+    The dust limits were set on TRAINING photos only.
+    """
+    def spots_for(maps, shapes, i):
+        near = sorted((j for j in range(len(maps)) if j != i and shapes[j] == shapes[i]),
+                      key=lambda j: abs(j - i))[:MAX_PHOTOS]
+        return find_spots([maps[j] for j in near], shapes[i])
+
+    def mapped(paths):
+        with ThreadPoolExecutor(6) as ex:
+            out = list(ex.map(lambda p: (lambda im: (contrast_map(im), im.shape[:2]))(
+                cv2.imread(str(p))), paths))
+        return [m for m, _ in out], [s for _, s in out]
+
+    def marked(paths, spots):
+        """Per photo: (marks without the check, marks with it, dust specks)."""
+        with ThreadPoolExecutor(4) as ex:
+            for im, sp in zip(ex.map(lambda p: cv2.imread(str(p)), paths), spots):
+                a = finder.assess(im, sp)
+                n = sum(x["count"] for x in a["lesions"])
+                yield (sum(x["count"] for x in finder.assess(im)["lesions"]) if a["dust"] else n,
+                       n, len(a["dust"]))
+
+    def tally(rows):
+        rows = list(rows)
+        return {"n": len(rows), "marked_before": sum(b > 0 for b, _, _ in rows),
+                "marked_after": sum(a > 0 for _, a, _ in rows),
+                "with_dust": sum(d > 0 for *_, d in rows)}
+
+    out, split = {}, "b. Testing Set"
+    # IDRiD healthy eyes, among all of the test set's photos in their own order.
+    every = sorted((GRADING_ROOT / "1. Original Images" / split).glob("*.jpg"))
+    maps, shapes = mapped(every)
+    recs = list_photos(split)
+    at = {p.name: i for i, p in enumerate(every)}
+    well = [r["path"] for r in recs if r["healthy"]]
+    spots = [spots_for(maps, shapes, at[Path(p).name]) for p in well]
+    out["idrid_healthy"] = tally(marked(well, spots)) | {
+        "photos_from_dusty_camera": sum(bool(s.boxes) for s in spots)}
+
+    # Outlined photos: is a mark on a true lesion ever called dust?
+    sick = [r["path"] for r in recs if not r["healthy"]]
+    m2, s2 = mapped(sick)
+    sp2 = [spots_for(m2, s2, i) for i in range(len(sick))]
+    on_true = []                    # each speck called dust: is it on a red lesion's outline?
+    for r, sp in zip([r for r in recs if not r["healthy"]], sp2):
+        red = [cv2.imread(str(f), cv2.IMREAD_UNCHANGED) for les in LESIONS if les.key in DARK_SIGNS
+               and (f := _truth_path(SEG_ROOT, split, r["stem"], les)).exists()]
+        red = np.any([(t if t.ndim == 2 else t.max(axis=2)) > 0 for t in red], axis=0)
+        for x, y, e in finder.assess(cv2.imread(str(r["path"])), sp)["dust"]:
+            q = int(e / 2) + 8
+            on_true.append(bool(red[max(0, int(y) - q):int(y) + q, max(0, int(x) - q):int(x) + q].any()))
+    out["idrid_outlined"] = tally(marked(sick, sp2)) | {
+        "specks": len(on_true), "specks_on_true_lesion": sum(on_true)}
+
+    # Those photos came from a clean camera, so also ask it of every true lesion
+    # outlined for training, on the dusty camera of the healthy eyes above.
+    dusty = [s for s in spots if s.boxes][:10]
+    n = hit = 0
+    for r in list_photos("a. Training Set"):
+        for les in LESIONS:
+            f = _truth_path(SEG_ROOT, "a. Training Set", r["stem"], les)
+            if r["healthy"] or les.key not in DARK_SIGNS or not f.exists():
+                continue
+            t = cv2.imread(str(f), cv2.IMREAD_UNCHANGED)
+            t = (t if t.ndim == 2 else t.max(axis=2)) > 0
+            _, _, st, c = cv2.connectedComponentsWithStats(t.astype(np.uint8))
+            for sp in dusty:
+                n += len(st) - 1
+                hit += sum(bool(sp.speck_at(*c[i], max(st[i, 2:4]))) for i in range(1, len(st)))
+    out["true_lesions_on_dusty_camera"] = {"n": n, "called_dust": hit, "cameras": len(dusty)}
+
+    # Other cameras: nothing should change where there is no dust.
+    pats = deepdrid_patients()
+    for name in ("healthy", "referable"):
+        paths = [DEEPDRID_ROOT / f for f in pats[name]["filename"]]
+        m3, s3 = mapped(paths)
+        sp = [spots_for(m3, s3, i) for i in range(len(paths))]
+        out[f"deepdrid_{name}"] = tally(marked(paths, sp)) | {
+            "checked": sum(s.checked for s in sp), "photos_from_dusty_camera": sum(bool(s.boxes) for s in sp)}
+    return out
+
+
 def _print(rep):
     print(f"    {'':<20}{'AP':>6}{'found':>16}{'marks right':>16}{'healthy marked':>17}")
     for les in LESIONS:
@@ -840,11 +963,22 @@ def main(argv=None):
     ap.add_argument("--pilot", action="store_true",
                     help="fold 1 only; saves its model next to --out as *_pilot.pt")
     ap.add_argument("--evaluate", action="store_true", help="re-measure the saved model")
+    ap.add_argument("--dust", action="store_true", help="measure the camera-dust check only")
     ap.add_argument("--out", default=str(LESION_CHECKPOINT))
     ap.add_argument("--eval-out", default=str(LESION_EVAL))
     args = ap.parse_args(argv)
     device = get_device()
     out, eval_out = Path(args.out), Path(args.eval_out)
+
+    if args.dust:
+        finder = LesionFinder(out)
+        rep = json.loads(eval_out.read_text())
+        if rep.get("checkpoint_sha256") != file_sha256(out):
+            raise SystemExit(f"{eval_out} is for a different checkpoint. Run --evaluate first.")
+        rep["dust_check"] = dust_check(finder)
+        print(json.dumps(rep["dust_check"], indent=2, default=int))
+        eval_out.write_text(json.dumps(rep, indent=2, default=int))
+        return rep
 
     if args.evaluate:
         cfg = LesionFinder(out).cfg
@@ -886,6 +1020,7 @@ def main(argv=None):
     test = load_all(list_photos("b. Testing Set"), cfg)
     rep["test"] = report(score_photos(finder.net, test, cfg, finder.device),
                          finder.thresholds, rep.get("camera_specks"))
+    rep["dust_check"] = dust_check(finder)
     rep["checkpoint_sha256"], rep["status"] = file_sha256(out), finder.status
     print("\n  Held-out test photos (publishers' split)")
     _print(rep["test"])

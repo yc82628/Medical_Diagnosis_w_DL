@@ -1,6 +1,6 @@
 # Model Card — Diabetic Retinopathy Referral Triage
 
-*Generated 2026-12-22 from `artifacts/evaluation.json`. Every number below is measured, not asserted.*
+*Generated 2026-12-23 from `artifacts/evaluation.json`. Every number below is measured, not asserted.*
 
 > **RESEARCH SOFTWARE — NOT A MEDICAL DEVICE.** No regulatory clearance has been sought or obtained. Not for clinical use.
 
@@ -190,7 +190,18 @@ Healthy eyes with any mark at all: **15 of 34**, of which 4 had a mark anywhere 
 
 On another country's cameras (DeepDRiD, patients it never saw, one gradable photo each; no outlines exist there, so only this much can be checked): marks appeared on **3 of 59** eyes graded healthy and **50 of 64** graded referable.
 
-These are the second version's numbers. The first was trained without healthy DeepDRiD eyes and marked 63 of 80 of them (lens glare as cotton-wool spots, the macula as a haemorrhage), so it was not used. Those patients became training patients and the DeepDRiD figures above come from others; the IDRiD test photos, however, have now been looked at twice.
+### Camera-dust check
+
+The figures above are the finder alone. In the service, `camera_dust.py` compares each photo with recent photos of other patients from the same camera (10 to 20 of them). A dark spot at the same pixel in at least 80% of them is dust: marks there are drawn in grey, are not counted, and are never hidden. Its limits were set on training photos; with fewer than 10 patients, or photos of different sizes, it does nothing.
+
+- IDRiD healthy eyes with any mark: 15 of 34 without it, **3 of 34** with it.
+- IDRiD outlined photos: all 27 of 27 still marked; 12 marks called dust, 2 of them touching an expert outline.
+- Chance of a real red lesion lying on a speck and turning grey, on this very dusty camera: 0.6% of the outlined training lesions.
+- DeepDRiD: no dust found and nothing changed (109 of 123 photos had enough same-size photos to compare).
+
+This is one dusty camera. The IDRiD test photos were used a third time for it.
+
+These are the second version's numbers. The first was trained without healthy DeepDRiD eyes and marked 63 of 80 of them (lens glare as cotton-wool spots, the macula as a haemorrhage), so it was not used. Those patients became training patients and the DeepDRiD figures above come from others; the IDRiD test photos, however, were looked at for both versions.
 
 The cut-offs are strict so that healthy eyes stay clean. The cost is that most individual lesions go unmarked: read a mark as *this kind of sign is here*, never the marks as a count.
 

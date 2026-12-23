@@ -192,6 +192,16 @@ def test_lesion_section_reports_false_marks_and_goes_stale(tmp_path):
     text = "\n".join(model_card._lesion_section(str(ev), str(ck)))
     assert "never a decision" in text and "**28 of 34**" in text and "**9 of 59**" in text
     assert "44% (44 of 100; 95% CI 30–50)" in text and "Stale" not in text
+    assert "Camera-dust check" not in text                  # not measured: not claimed
+    same = {"n": 59, "marked_before": 3, "marked_after": 3, "checked": 47}
+    m["dust_check"] = {"idrid_healthy": {"n": 34, "marked_before": 15, "marked_after": 3},
+                       "idrid_outlined": {"n": 27, "marked_after": 27, "specks": 12,
+                                          "specks_on_true_lesion": 2},
+                       "true_lesions_on_dusty_camera": {"n": 1000, "called_dust": 6},
+                       "deepdrid_healthy": same, "deepdrid_referable": same}
+    ev.write_text(json.dumps(m))
+    text = "\n".join(model_card._lesion_section(str(ev), str(ck)))
+    assert "**3 of 34**" in text and "0.6%" in text and "2 of them touching" in text
     ck.write_bytes(b"other weights")
     assert "Stale" in "\n".join(model_card._lesion_section(str(ev), str(ck)))
     assert model_card._lesion_section(str(tmp_path / "none.json"), str(ck)) == []

@@ -123,11 +123,12 @@ class _Finder:
     def __init__(self):
         self.calls = 0
 
-    def assess(self, img):
+    def assess(self, img, spots=None):
         self.calls += 1
+        self.spots = spots
         return {"lesions": [{"key": "MA", "name": "Microaneurysms", "looks_like": "tiny red dots",
-                             "count": 7}], "status": self.status, "model": self.version,
-                "overlay": img}
+                             "count": 7}], "dust": [], "status": self.status,
+                "model": self.version, "overlay": img}
 
 
 class _Model(BasePredictor):

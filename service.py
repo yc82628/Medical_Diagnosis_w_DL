@@ -24,6 +24,7 @@ Endpoints                                          roles
     GET  /api/cases/{id}/gradcam attention map     grader, admin
     GET  /api/cases/{id}/lesions mark the signs    grader, admin (logged; experimental)
     GET  /api/cases/{id}/lesions/image  marked photo  grader, admin
+    GET  /api/cameras/dust       dust per camera    grader, admin
     POST /api/cases/{id}/verdict record verdict    grader, admin
     GET  /api/visits             visit worklist    any
     GET  /api/encounters/{id}    visit decision    any
@@ -38,6 +39,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -49,6 +51,7 @@ from pydantic import BaseModel
 
 import audit
 import auth
+import camera_dust
 import encounters
 import fhir
 from dicom_io import DicomError, is_dicom, read_dicom
@@ -207,6 +210,7 @@ def create_app(db_path=audit.DB_PATH, image_root="artifacts/images",
     con = audit.connect(db_path)
     auth.init_schema(con)
     store = ImageStore(image_root, data_key)
+    dust_maps = camera_dust.MapCache()
     if cookie_secure is None:
         cookie_secure = os.environ.get("DR_COOKIE_SECURE") == "1"
     sso_header = sso_header if sso_header is not None else os.environ.get("DR_SSO_HEADER")
@@ -525,12 +529,34 @@ def create_app(db_path=audit.DB_PATH, image_root="artifacts/images",
             headers["X-Border-Warning"] = "1" if border_mass > BORDER_MASS_WARN else "0"
         return Response(data, media_type="image/jpeg", headers=headers)
 
+    def _stored_photo(case_id: str):
+        raw = store.get(case_id, "raw")
+        return None if raw is None else cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+
+    def _camera_spots(case_ids: list[str], shape=None) -> camera_dust.Spots:
+        """
+        Dust shared by these photos (camera_dust.py). Only photos of one size can
+        be lined up: `shape`, or that of the first photo still stored.
+        """
+        maps = []
+        with ThreadPoolExecutor(4) as ex:
+            for i in range(0, len(case_ids), 4):        # few full-size photos in memory at once
+                for m in ex.map(lambda c: dust_maps.get(c, lambda: _stored_photo(c)),
+                                case_ids[i:i + 4]):
+                    shape = shape or (m and m[1])
+                    if m and m[1] == shape and len(maps) < camera_dust.MAX_PHOTOS:
+                        maps.append(m[0])
+                if len(maps) == camera_dust.MAX_PHOTOS:
+                    break
+        return camera_dust.find_spots(maps, shape)
+
     @app.get("/api/cases/{case_id}/lesions")
     def case_lesions(case_id: str, user: dict = Depends(require(*CLINICAL))):
         """
         Mark the signs of diabetic retinopathy on the photo. Runs only when a
         grader asks, and is an aid to looking: nothing here reaches the
-        referral decision. Kept with the case until the model changes.
+        referral decision. Kept with the case until the model changes, or until
+        there are enough photos from the same camera to check it for dust.
         """
         detail = audit.case_detail(con, case_id)
         if detail is None:
@@ -540,20 +566,27 @@ def create_app(db_path=audit.DB_PATH, image_root="artifacts/images",
         if not detail["gradable"]:
             raise HTTPException(409, "This photo failed the quality gate, so marks on it "
                                      "could not be trusted. Recapture or examine.")
+        others = audit.camera_photos(con, detail["device"], detail["created_utc"],
+                                     detail["patient_id"], detail["image_sha256"])
         prior = audit.last_event_detail(con, "lesions", case_id) or {}
-        if prior.get("model") == lesions.version and store.exists(case_id, "lesions"):
+        checked = prior.get("dust") or {}
+        if (prior.get("model") == lesions.version and store.exists(case_id, "lesions")
+                and (checked.get("checked") or len(others) < camera_dust.MIN_PHOTOS
+                     or len(others) <= checked.get("candidates", -1))):
             return prior
-        raw = store.get(case_id, "raw")
-        if raw is None:
+        img = _stored_photo(case_id)
+        if img is None:
             raise HTTPException(404, "Original image for this case is no longer stored.")
-        img = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        spots = _camera_spots(others, img.shape[:2])
         with predictor.lock:                # one model on the GPU at a time
-            res = lesions.assess(img)
+            res = lesions.assess(img, spots)
         ok, jpg = cv2.imencode(".jpg", res["overlay"], [cv2.IMWRITE_JPEG_QUALITY, 90])
         if not ok:
             raise HTTPException(500, "Could not draw the marks.")
         store.put(case_id, "lesions", jpg.tobytes())
         out = {k: res[k] for k in ("lesions", "status", "model")}
+        out["dust"] = {"checked": spots.checked, "marks": len(res["dust"]), "photos": spots.n_photos,
+                       "candidates": len(others)}
         audit.log_event(con, user["username"], "lesions", case_id, out)
         return out
 
@@ -641,6 +674,16 @@ def create_app(db_path=audit.DB_PATH, image_root="artifacts/images",
     @app.get("/api/monitoring")
     def monitoring(days: int = 90, user: dict = Depends(require(*CLINICAL))):
         return audit.monitoring(con, max(7, min(days, 730)))
+
+    @app.get("/api/cameras/dust")
+    def cameras_dust(user: dict = Depends(require(*CLINICAL))):
+        """Which cameras have dust in their recent photos. Needs no model."""
+        out = []
+        for dev in audit.cameras(con):
+            spots = _camera_spots(audit.camera_photos(con, dev))
+            out.append({"device": dev, "checked": spots.checked, "photos": spots.n_photos,
+                        "needed": camera_dust.MIN_PHOTOS, "specks": len(spots.boxes)})
+        return {"cameras": out}
 
     @app.get("/api/learning")
     def learning_progress(user: dict = Depends(require(*CLINICAL))):

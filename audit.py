@@ -381,6 +381,41 @@ def case_detail(con, case_id: str) -> dict | None:
     return out
 
 
+def camera_photos(con, device: str | None, near: str | None = None, patient_id=None,
+                  image_sha256: str | None = None, limit: int = 40) -> list[str]:
+    """
+    Case ids of gradable photos from one camera, for the dust check: one per
+    patient, nearest in time to `near` (default: newest). The given patient and
+    photo are left out, and a file uploaded under several patients counts once:
+    otherwise a repeated photo would make its own lesions look like dust.
+    """
+    with con.lock:
+        rows = con.execute(
+            """SELECT case_id, patient_id, image_sha256 FROM predictions
+                WHERE gradable = 1 AND device IS ?
+                ORDER BY ABS(julianday(created_utc) - julianday(?)), rowid DESC
+                LIMIT 1000""", (device, near or _now())).fetchall()
+    out, patients, photos = [], {patient_id}, {image_sha256}
+    for r in rows:
+        if r["patient_id"] in patients or r["image_sha256"] in photos:
+            continue
+        patients.add(r["patient_id"])
+        photos.add(r["image_sha256"])
+        out.append(r["case_id"])
+        if len(out) == limit:
+            break
+    return out
+
+
+def cameras(con, days: int = 90) -> list[str | None]:
+    """Cameras with photos in the last `days` days, busiest first."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+    with con.lock:
+        return [r["device"] for r in con.execute(
+            "SELECT device, COUNT(*) n FROM predictions WHERE created_utc >= ? "
+            "GROUP BY device ORDER BY n DESC", (since,))]
+
+
 def encounter_cases(con, encounter_id: str) -> list[dict]:
     """
     Every image in one screening visit, each with its latest human verdict and

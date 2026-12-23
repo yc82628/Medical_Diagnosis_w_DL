@@ -178,6 +178,7 @@ mild-augmentation control with the same seed, and 768 px input.
 | `quality_model.py` | Learned image-quality gate (efficientnet_b0) on DeepDRiD's human ratings; sub-score heads name the likely cause of a rejection (out of focus, off-centre, artefact) so the photographer knows what to fix |
 | `dme_model.py` | Experimental maculopathy check (IDRiD); advice until externally validated |
 | `lesion_model.py` | Experimental lesion finder: outlines microaneurysms, haemorrhages, hard exudates and cotton-wool spots when a grader asks; never an input to a decision |
+| `camera_dust.py` | Finds dust on the camera (same dark spot in different patients' photos) so it is not marked as a lesion |
 | `validate_quality_gate.py` | Measures the quality/anatomy gate against human gradability labels (EyeQ) |
 | `served_eval.py` | Runs the **served** pipeline (gates, TTA, site calibration, abstention band) on the held-out external half; reports coverage, sensitivity and specificity, and picks one representative case per outcome |
 | `make_demo_data.py` | Synthetic fundus dataset for a known-good end-to-end run |
@@ -331,6 +332,13 @@ eyes from both IDRiD and DeepDRiD teach it what not to mark:
 python lesion_model.py             # about 40 minutes on a laptop GPU
 python model_card.py               # reports what it finds, misses and wrongly marks
 ```
+
+`camera_dust.py` keeps camera dust out of those marks. Dust looks exactly like a
+microaneurysm, but it stays at the same pixel while patients change, so each photo
+is compared with recent photos of 10 to 20 other patients from the same camera.
+Matching marks turn grey and are not counted, and **Monitoring** says which camera
+needs cleaning. Enter the camera name on upload if there is more than one camera.
+`python lesion_model.py --dust` measures the effect (about a minute).
 
 ## Testing on real data before you trust it
 

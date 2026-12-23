@@ -202,6 +202,7 @@ table.wl .done{color:var(--routine);font-weight:600}
 .imgwrap{position:relative;width:min(100%,31vh);margin:0 auto}
 @media (max-height:800px){
   .imgwrap{width:min(100%,26vh)}
+  .imgwrap.tight{width:min(100%,22.5vh)}      /* the legend needs a third row */
   .eye{gap:7px}
   .dmeline{margin-top:2px;padding:1px 8px;font-size:calc(13.5px*var(--fs))}
   :root.big .imgwrap{width:min(100%,20vh)}
@@ -284,6 +285,7 @@ table.kv td:last-child{font-family:var(--mono);text-align:right;word-break:break
 .legend .HE i::before{border-color:#00C8FF;border-radius:60% 30% 60% 40%}
 .legend .EX i::before{border-color:#78FF3C;border-radius:30% 60% 30% 60%}
 .legend .SE i::before{border-color:#FF50FF}
+.legend .dust i::before{border:2px dashed #BEBEBE;border-radius:50%}
 
 /* decision axis (inside technical details) */
 .axiswrap{position:relative;height:30px;margin:22px 0 4px}
@@ -1040,10 +1042,15 @@ function moreDetails(side){
 function legend(mk){
   if (mk?.error) return `<p class="camnote alert">${esc(mk.error)}</p>`;
   if (!mk?.on) return '';
-  const hit = mk.lesions.filter(x => x.count);
-  return `<div class="legend" role="status" title="Experimental: an aid to looking. It never changes the result.">${hit.length ? `<ul>${hit.map(x =>
-      `<li class="${esc(x.key)}" title="${esc(x.looks_like)}"><i aria-hidden="true"></i>${esc(x.name)} <b>${x.count}</b></li>`).join('')}</ul>Experimental marks, not a count. Many are missed.`
-      : '<b>Nothing marked.</b> Experimental: many signs are missed, so this does not mean a healthy eye.'}</div>`;
+  const hit = mk.lesions.filter(x => x.count), d = mk.dust || {};
+  // Dust stays visible, in grey: a real lesion can sit on top of a speck.
+  const list = hit.map(x =>
+      `<li class="${esc(x.key)}" title="${esc(x.looks_like)}"><i aria-hidden="true"></i>${esc(x.name)} <b>${x.count}</b></li>`).join('')
+    + (d.marks ? `<li class="dust" title="The same dark spot is in most photos of ${d.photos} other patients from this camera. The camera may need cleaning."><i aria-hidden="true"></i>Likely camera dust <b>${d.marks}</b></li>` : '');
+  return `<div class="legend" role="status" title="Experimental: an aid to looking. It never changes the result.${
+      d.checked ? '' : ' Not checked for camera dust: too few photos from this camera yet.'}">${list ? `<ul>${list}</ul>` : ''}${hit.length
+      ? 'Experimental marks, not a count. Many are missed.'
+      : `<b>${d.marks ? 'No signs marked.' : 'Nothing marked.'}</b> Experimental: many signs are missed, so this does not mean a healthy eye.`}</div>`;
 }
 
 function eyeCard(side, label){
@@ -1089,7 +1096,7 @@ function eyeCard(side, label){
   return `<div class="eye">
     <div class="top"><h4>${label}</h4>${e ? `<span class="tag ${e.outcome}">${SHORT[e.outcome]}</span>` : ''}
       ${thumbs || markBtn ? `<span class="right">${thumbs}${markBtn}</span>` : ''}</div>
-    <div class="imgwrap"><button class="imgbox" data-zoom="${esc(c.case_id)}" title="Click to enlarge"
+    <div class="imgwrap ${mk?.on && mk.dust?.marks && mk.lesions.every(x => x.count) ? 'tight' : ''}"><button class="imgbox" data-zoom="${esc(c.case_id)}" title="Click to enlarge"
         aria-label="${label} fundus photograph. Click to enlarge.">
       <img src="/api/cases/${encodeURIComponent(c.case_id)}/image" alt="">
       <img class="cam ${cam?.on ? 'on' : ''}" ${cam?.url ? `src="${cam.url}"` : ''} alt="">
@@ -1261,7 +1268,8 @@ async function toggleMarks(id){
   try {
     const path = `/api/cases/${encodeURIComponent(id)}/lesions`, r = await api(path);
     if (CAM[id]) CAM[id].on = false;
-    MARKS[id] = {on: true, lesions: r.lesions, url: `${path}/image?m=${encodeURIComponent(r.model)}`};
+    MARKS[id] = {on: true, lesions: r.lesions, dust: r.dust,
+                 url: `${path}/image?m=${encodeURIComponent(r.model)}&d=${r.dust?.photos ?? 0}`};
   } catch(e){ MARKS[id] = {error: e.detail || 'Could not mark this photo.'}; }
   // The grader may have moved on while the model ran.
   if (VIEW === 'visit' && CURRENT === visit && ME) redraw();
@@ -1391,6 +1399,17 @@ async function upload(files, eye){
 }
 
 /* ---------- monitoring ---------- */
+// A spot at the same place in photos of different patients is on the camera.
+function dustCard(cams){
+  if (!cams.length) return '<p class="note">No photos yet.</p>';
+  return cams.map(c => {
+    const name = c.device ? `Camera ${esc(c.device)}` : 'Camera not named';
+    if (!c.checked) return `<p class="note">${name}: not checked yet. Needs photos of ${c.needed} patients, all the same size; has ${c.photos}.</p>`;
+    return c.specks
+      ? `<div class="alertbox">${name}: ${c.specks} dark ${c.specks === 1 ? 'spot' : 'spots'} in the same place in most photos of the last ${c.photos} patients. Clean the lens; if ${c.specks === 1 ? 'it stays' : 'they stay'}, call the camera supplier. Dust can look like a small bleed.</div>`
+      : `<div class="okbox">${name}: no dust seen in photos of the last ${c.photos} patients.</div>`;
+  }).join('');
+}
 $('#monBtn').onclick = async () => {
   if (!okToLeave()) return;
   VIEW = 'monitor'; PICK = {}; syncTabs();
@@ -1404,6 +1423,7 @@ $('#monBtn').onclick = async () => {
     <div class="card"><h3>Alerts</h3>
       ${m.alerts.length ? m.alerts.map(a => `<div class="alertbox">${esc(a)}</div>`).join('') : '<div class="okbox">No warning signs in this period.</div>'}
       <p class="note">A new camera, photographer or patient group can make the model worse without any error. Falling agreement with graders and rising ungradable rates are the early signs.</p></div>
+    <div class="card"><h3>Dust on the camera</h3><div id="dustOut"><p class="note">Checking recent photos…</p></div></div>
     ${L ? learningCard(L) : ''}
     <div class="card"><h3>Recent vs earlier</h3><div class="tablewrap"><table class="grid">${head('Period')}
       ${row(`Last ${m.recent_days} days`, m.recent)}${row('Earlier', m.baseline)}</table></div></div>
@@ -1414,6 +1434,8 @@ $('#monBtn').onclick = async () => {
     ${ME.role === 'admin' ? `<div class="card"><h3>Audit log integrity</h3>
       <button class="btn small" id="verifyBtn">Verify audit log</button><div id="verifyOut" style="margin-top:10px"></div></div>` : ''}
   </div>`;
+  api('/api/cameras/dust').then(r => { if ($('#dustOut')) $('#dustOut').innerHTML = dustCard(r.cameras); })
+    .catch(() => { if ($('#dustOut')) $('#dustOut').innerHTML = '<p class="note">Could not check for dust.</p>'; });
   if ($('#verifyBtn')) $('#verifyBtn').onclick = async () => {
     $('#verifyOut').textContent = 'Checking…';
     const v = await api('/api/audit/verify');

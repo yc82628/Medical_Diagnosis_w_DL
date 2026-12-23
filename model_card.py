@@ -215,11 +215,33 @@ def _lesion_section(eval_path="artifacts/lesion_eval.json",
               f"photo each; no outlines exist there, so only this much can be checked): marks appeared on "
               f"**{h['any_mark']} of {h['n']}** eyes graded healthy and **{r['any_mark']} of "
               f"{r['n']}** graded referable.", ""]
+    d = m.get("dust_check") or {}
+    if d:
+        h, o, c = d["idrid_healthy"], d["idrid_outlined"], d["true_lesions_on_dusty_camera"]
+        w, r = d["deepdrid_healthy"], d["deepdrid_referable"]
+        L += ["### Camera-dust check", "",
+              "The figures above are the finder alone. In the service, `camera_dust.py` compares "
+              "each photo with recent photos of other patients from the same camera (10 to 20 of "
+              "them). A dark spot at the same pixel in at least 80% of them is dust: marks there "
+              "are drawn in grey, are not counted, and are never hidden. Its limits were set on "
+              "training photos; with fewer than 10 patients, or photos of different sizes, it "
+              "does nothing.", "",
+              f"- IDRiD healthy eyes with any mark: {h['marked_before']} of {h['n']} without it, "
+              f"**{h['marked_after']} of {h['n']}** with it.",
+              f"- IDRiD outlined photos: all {o['marked_after']} of {o['n']} still marked; "
+              f"{o['specks']} marks called dust, {o['specks_on_true_lesion']} of them touching an "
+              f"expert outline.",
+              f"- Chance of a real red lesion lying on a speck and turning grey, on this very "
+              f"dusty camera: {100 * c['called_dust'] / c['n']:.1f}% of the outlined training "
+              f"lesions.",
+              f"- DeepDRiD: no dust found and nothing changed ({w['checked'] + r['checked']} of "
+              f"{w['n'] + r['n']} photos had enough same-size photos to compare).", "",
+              "This is one dusty camera. The IDRiD test photos were used a third time for it.", ""]
     L += ["These are the second version's numbers. The first was trained without healthy "
           "DeepDRiD eyes and marked 63 of 80 of them (lens glare as cotton-wool spots, the "
           "macula as a haemorrhage), so it was not used. Those patients became training "
           "patients and the DeepDRiD figures above come from others; the IDRiD test photos, "
-          "however, have now been looked at twice.", ""]
+          "however, were looked at for both versions.", ""]
     L += ["The cut-offs are strict so that healthy eyes stay clean. The cost is that most "
           "individual lesions go unmarked: read a mark as *this kind of sign is here*, never "
           "the marks as a count.", ""]
